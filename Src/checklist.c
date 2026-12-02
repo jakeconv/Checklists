@@ -13,10 +13,15 @@
  *     UInt8  count       number of items
  *     char   name[]      NUL-terminated
  *     count x { UInt8 done; char text[]; }   text is NUL-terminated
+ *     optional notes block (only written if some item has a note):
+ *         UInt8 'N'
+ *         count x { char note[]; }            "" if the item has no note
  *
- * The same bytes are what gets beamed.
+ * The same bytes are what gets beamed.  Records without notes are exactly
+ * the 1.0 format, so they still beam to and from version 1.0.
  *
- * Plain C89, PalmOS.h from SDK 3.5.
+ * Plain C89, PalmOS.h from SDK 3.5.  Builds with prc-tools (see Makefile)
+ * or CodeWarrior.
  */
 
 #include <PalmOS.h>
@@ -32,14 +37,20 @@
 #define MAX_ITEMS       100
 #define ITEM_LEN        40          /* includes the terminating NUL */
 #define NAME_LEN        40
+#define NOTE_LEN        128         /* includes the terminating NUL */
+#define NOTE_TAG        'N'         /* starts the optional notes block */
 #define MAX_RECS        200
-#define MAX_REC_BYTES   (2 + NAME_LEN + MAX_ITEMS * (1 + ITEM_LEN))
+#define MAX_REC_BYTES   (2 + NAME_LEN + MAX_ITEMS * (1 + ITEM_LEN) + \
+                         1 + MAX_ITEMS * NOTE_LEN)
 #define NEW_REC         0xFFFF      /* same value as dmMaxRecordIndex */
 
 #define MAIN_VIS        9
 #define CHECK_VIS       11
 #define EDIT_VIS        11
 #define PICK_VIS        6
+
+#define CHECK_ZONE      14          /* taps left of this toggle the item */
+#define NOTE_ZONE       12          /* taps on the right edge open a note */
 
 #define ROM_3_0         0x03000000L
 
@@ -49,6 +60,7 @@ typedef struct {
     Char  name[NAME_LEN];
     Char  text[MAX_ITEMS][ITEM_LEN];
     UInt8 done[MAX_ITEMS];
+    Char  note[MAX_ITEMS][NOTE_LEN];    /* "" = no note */
 } ListData;
 
 typedef struct {
@@ -74,6 +86,8 @@ static UInt16      g_pickMap[MAX_RECS]; /* template picker row -> record */
 static UInt16      g_pickCount = 0;
 static ScrollState g_scr;               /* scroll state of the current form */
 static Char        g_textBuf[ITEM_LEN]; /* result of AskText() */
+static Char        g_titleBuf[ITEM_LEN + 3]; /* note dialog title */
+static Coord       g_tapX = 0;          /* x of the last pen-down */
 
 #define OBJ(frm, id)  FrmGetObjectPtr((frm), FrmGetObjectIndex((frm), (id)))
 
@@ -115,6 +129,14 @@ static Boolean ValidRecord(const UInt8 *p, UInt32 size)
         if (!SkipStr(p, size, &pos, ITEM_LEN))
             return false;
     }
+    if (pos == size)
+        return true;                    /* no notes (1.0 format) */
+    if (p[pos] != NOTE_TAG)
+        return false;
+    pos++;
+    for (i = 0; i < n; i++)
+        if (!SkipStr(p, size, &pos, NOTE_LEN))
+            return false;
     return pos == size;
 }
 
@@ -125,7 +147,7 @@ static void CopyStr(Char *dst, const UInt8 *src, UInt16 maxLen)
 }
 
 /* p must already have passed ValidRecord() */
-static void ParseRecord(const UInt8 *p, ListData *d)
+static void ParseRecord(const UInt8 *p, UInt32 size, ListData *d)
 {
     UInt32 pos = 2;
     UInt16 i;
@@ -140,23 +162,54 @@ static void ParseRecord(const UInt8 *p, ListData *d)
         CopyStr(d->text[i], p + pos, ITEM_LEN);
         pos += StrLen((const Char *)(p + pos)) + 1;
     }
+    for (i = 0; i < MAX_ITEMS; i++)
+        d->note[i][0] = 0;
+    if (pos < size) {
+        pos++;                          /* NOTE_TAG */
+        for (i = 0; i < d->count; i++) {
+            CopyStr(d->note[i], p + pos, NOTE_LEN);
+            pos += StrLen((const Char *)(p + pos)) + 1;
+        }
+    }
 }
 
+/* Appends a NUL-terminated string at out + *pos (out may be 0: size only). */
+static void PutStr(UInt8 *out, UInt32 *pos, const Char *s)
+{
+    UInt16 len = StrLen(s) + 1;
+
+    if (out)
+        MemMove(out + *pos, s, len);
+    *pos += len;
+}
+
+/* Writes the record to out and returns its size.  With out = 0 it only
+ * returns the size. */
 static UInt32 BuildRecord(const ListData *d, UInt8 *out)
 {
-    UInt32 pos = 2;
-    UInt16 i, len;
+    UInt32  pos = 2;
+    UInt16  i;
+    Boolean notes = false;
 
-    out[0] = d->kind;
-    out[1] = d->count;
-    len = StrLen(d->name) + 1;
-    MemMove(out + pos, d->name, len);
-    pos += len;
+    if (out) {
+        out[0] = d->kind;
+        out[1] = d->count;
+    }
+    PutStr(out, &pos, d->name);
     for (i = 0; i < d->count; i++) {
-        out[pos++] = d->done[i];
-        len = StrLen(d->text[i]) + 1;
-        MemMove(out + pos, d->text[i], len);
-        pos += len;
+        if (out)
+            out[pos] = d->done[i];
+        pos++;
+        PutStr(out, &pos, d->text[i]);
+        if (d->note[i][0])
+            notes = true;
+    }
+    if (notes) {
+        if (out)
+            out[pos] = NOTE_TAG;
+        pos++;
+        for (i = 0; i < d->count; i++)
+            PutStr(out, &pos, d->note[i]);
     }
     return pos;
 }
@@ -173,10 +226,11 @@ static Boolean SaveList(UInt16 *rec)
     MemPtr    dst;
     Boolean   ok = false;
 
-    buf = (UInt8 *)MemPtrNew(MAX_REC_BYTES);
+    size = BuildRecord(g_list, 0);
+    buf = (UInt8 *)MemPtrNew(size);
     if (!buf)
         return false;
-    size = BuildRecord(g_list, buf);
+    BuildRecord(g_list, buf);
 
     if (*rec == NEW_REC) {
         h = DmNewRecord(g_db, rec, size);
@@ -213,13 +267,15 @@ static Boolean LoadList(UInt16 rec)
 {
     MemHandle    h = DmQueryRecord(g_db, rec);
     const UInt8 *p;
+    UInt32       size;
     Boolean      ok = false;
 
     if (!h)
         return false;
+    size = MemHandleSize(h);
     p = (const UInt8 *)MemHandleLock(h);
-    if (ValidRecord(p, MemHandleSize(h))) {
-        ParseRecord(p, g_list);
+    if (ValidRecord(p, size)) {
+        ParseRecord(p, size, g_list);
         g_rec = rec;
         ok = true;
     }
@@ -539,6 +595,17 @@ static void DrawCheckRow(Int16 itemNum, RectangleType *b, Char **itemsText)
     WinDrawRectangleFrame(simpleFrame, &box);
 
     maxw = b->extent.x - 16;
+    if (g_list->note[itemNum][0]) {
+        /* small "page" glyph at the right edge: this item has a note */
+        box.topLeft.x = x + b->extent.x - 8;
+        box.topLeft.y = y + 2;
+        box.extent.x = 5;
+        box.extent.y = 7;
+        WinDrawRectangleFrame(simpleFrame, &box);
+        WinDrawLine(box.topLeft.x + 1, y + 4, box.topLeft.x + 3, y + 4);
+        WinDrawLine(box.topLeft.x + 1, y + 6, box.topLeft.x + 3, y + 6);
+        maxw -= NOTE_ZONE;
+    }
     WinDrawTruncChars(t, StrLen(t), x + 14, y, maxw);
     if (g_list->done[itemNum]) {
         WinDrawLine(x + 4, y + 3, x + 8, y + 7);
@@ -558,10 +625,13 @@ static void DrawEditRow(Int16 itemNum, RectangleType *b, Char **itemsText)
                       b->extent.x - 4);
 }
 
+#define PROGRESS_X      118         /* right of the Note button */
+
 static void DrawProgress(void)
 {
     Char          s[32], n[8];
-    UInt16        i, d = 0;
+    UInt16        i, d = 0, len;
+    Int16         w;
     RectangleType r;
 
     for (i = 0; i < g_list->count; i++)
@@ -575,12 +645,29 @@ static void DrawProgress(void)
         StrCat(s, n);
         StrCat(s, " done");
     }
-    r.topLeft.x = 100;
+    len = StrLen(s);
+    w = FntCharsWidth(s, len);
+    if (w > 160 - PROGRESS_X - 1) {     /* drop " done" if it doesn't fit */
+        len = StrLen(s) - 5;
+        w = FntCharsWidth(s, len);
+    }
+    r.topLeft.x = PROGRESS_X;
     r.topLeft.y = 146;
-    r.extent.x = 60;
+    r.extent.x = 160 - PROGRESS_X;
     r.extent.y = 12;
     WinEraseRectangle(&r, 0);
-    WinDrawChars(s, StrLen(s), 102, 147);
+    WinDrawChars(s, len, 160 - w - 1, 147);
+}
+
+static void DrawCheckHint(void)
+{
+    const Char *a = "No items yet. Tap Add to add";
+    const Char *b = "the things to check off.";
+
+    if (g_list->count > 0)
+        return;
+    WinDrawChars(a, StrLen(a), 4, 24);
+    WinDrawChars(b, StrLen(b), 4, 36);
 }
 
 static void DrawMainHint(void)
@@ -591,7 +678,7 @@ static void DrawMainHint(void)
         return;
     if (g_view == KIND_LIST) {
         a = "No lists yet. Tap New to start";
-        b = "one from a template.";
+        b = "a blank list or use a template.";
     } else {
         a = "No templates yet. Tap New to";
         b = "make one, then add items.";
@@ -608,13 +695,23 @@ static void TrimCopy(Char *dst, const Char *src, UInt16 maxLen)
 {
     UInt16 len;
 
-    while (*src == ' ')
+    while (*src == ' ' || *src == linefeedChr)
         src++;
     StrNCopy(dst, src, maxLen - 1);
     dst[maxLen - 1] = 0;
     len = StrLen(dst);
-    while (len > 0 && dst[len - 1] == ' ')
+    while (len > 0 && (dst[len - 1] == ' ' || dst[len - 1] == linefeedChr))
         dst[--len] = 0;
+}
+
+/*
+ * Puts Graffiti into upper-case shift so the first letter typed is a
+ * capital.  The fields also have the AUTOSHIFT attribute, which does the
+ * same after sentence-ending punctuation.  Available since Palm OS 1.0.
+ */
+static void ShiftFirstLetter(void)
+{
+    GrfSetState(false, false, true);
 }
 
 /* Returns btnTextOK / btnTextNext, or 0 if cancelled or empty. */
@@ -632,6 +729,8 @@ static UInt16 AskText(const Char *title, const Char *initial, Boolean allowMore)
     if (initial && initial[0]) {
         FldInsert(fld, initial, StrLen(initial));
         FldSetSelection(fld, 0, StrLen(initial));
+    } else {
+        ShiftFirstLetter();
     }
     btn = FrmDoDialog(frm);
 
@@ -646,6 +745,57 @@ static UInt16 AskText(const Char *title, const Char *initial, Boolean allowMore)
     if (btn == btnTextCancel || g_textBuf[0] == 0)
         return 0;
     return btn;
+}
+
+/* Copies src into g_titleBuf, cut short with "..." to fit maxw in the
+ * bold title font. */
+static void FitTitle(const Char *src, Int16 maxw)
+{
+    FontID old = FntSetFont(boldFont);
+    UInt16 len;
+
+    StrCopy(g_titleBuf, src);
+    len = StrLen(g_titleBuf);
+    if (FntCharsWidth(g_titleBuf, len) > maxw) {
+        while (len > 0 && FntCharsWidth(g_titleBuf, len) +
+                          FntCharsWidth("...", 3) > maxw)
+            len--;
+        StrCopy(g_titleBuf + len, "...");
+    }
+    FntSetFont(old);
+}
+
+/* Shows the note of item sel for editing.  Returns true if it changed. */
+static Boolean EditNote(UInt16 sel)
+{
+    FormPtr  frm = FrmInitForm(frmNote);
+    FieldPtr fld = (FieldPtr)OBJ(frm, fldNote);
+    Char    *note = g_list->note[sel];
+    Char    *t;
+    UInt16   btn;
+
+    FitTitle(g_list->text[sel], 130);
+    FrmSetTitle(frm, g_titleBuf);
+    FrmSetFocus(frm, FrmGetObjectIndex(frm, fldNote));
+    if (note[0])
+        FldInsert(fld, note, StrLen(note));
+    else
+        ShiftFirstLetter();
+
+    btn = FrmDoDialog(frm);
+
+    if (btn == btnNoteOK) {
+        t = FldGetTextPtr(fld);
+        TrimCopy(note, t ? t : "", NOTE_LEN);
+    } else if (btn == btnNoteClear) {
+        note[0] = 0;
+    }
+    FrmDeleteForm(frm);
+
+    if (btn == btnNoteCancel)
+        return false;
+    SaveCurrent();
+    return true;
 }
 
 static void ShowAbout(void)
@@ -666,12 +816,15 @@ static Boolean PickHandler(EventType *ev)
     return false;
 }
 
-/* Returns the record index of the chosen template, or NEW_REC if none. */
-static UInt16 PickTemplate(void)
+/*
+ * Asks how to start a new list.  Returns btnPickStart (with the chosen
+ * template's record index in *tmpl), btnPickBlank, or 0 if cancelled.
+ */
+static UInt16 PickTemplate(UInt16 *tmpl)
 {
     FormPtr frm = FrmInitForm(frmPick);
     ListPtr lst;
-    UInt16  btn, result = NEW_REC;
+    UInt16  btn, result = 0;
     Int16   sel;
 
     g_pickCount = BuildMap(KIND_TEMPLATE, g_pickMap);
@@ -685,8 +838,12 @@ static UInt16 PickTemplate(void)
     btn = FrmDoDialog(frm);
 
     sel = LstGetSelection(lst);
-    if (btn == btnPickStart && sel >= 0 && sel < (Int16)g_pickCount)
-        result = g_pickMap[sel];
+    if (btn == btnPickStart && sel >= 0 && sel < (Int16)g_pickCount) {
+        *tmpl = g_pickMap[sel];
+        result = btnPickStart;
+    } else if (btn == btnPickBlank) {
+        result = btnPickBlank;
+    }
     FrmDeleteForm(frm);
     return result;
 }
@@ -711,6 +868,7 @@ static Boolean AddItems(void)
             break;
         StrCopy(g_list->text[g_list->count], g_textBuf);
         g_list->done[g_list->count] = 0;
+        g_list->note[g_list->count][0] = 0;
         g_list->count++;
         changed = true;
     } while (btn == btnTextNext);
@@ -772,25 +930,37 @@ static void CopyCurrent(void)
     FrmGotoForm(kind == KIND_TEMPLATE ? frmEdit : frmChecklist);
 }
 
-static void StartFromTemplate(void)
+/*
+ * Starts a new list, either from a template or blank.  With no templates
+ * yet it goes straight to a blank list.
+ */
+static void StartList(void)
 {
-    UInt16 tmpl, rec = NEW_REC, i;
+    UInt16 tmpl = NEW_REC, rec = NEW_REC, i, how = btnPickBlank;
 
-    if (BuildMap(KIND_TEMPLATE, g_pickMap) == 0) {
-        FrmAlert(alertNoTemplates);
+    if (DmNumRecords(g_db) >= MAX_RECS) {
+        FrmAlert(alertTooMany);
         return;
     }
-    tmpl = PickTemplate();
-    if (tmpl == NEW_REC)
-        return;
-    if (!LoadList(tmpl))
-        return;
+    if (BuildMap(KIND_TEMPLATE, g_pickMap) > 0) {
+        how = PickTemplate(&tmpl);
+        if (how == 0)
+            return;
+    }
+    if (how == btnPickStart) {
+        if (!LoadList(tmpl))
+            return;
+    } else {
+        MemSet(g_list, sizeof(ListData), 0);
+    }
     if (AskText("Name this list", g_list->name, false) == 0)
         return;
     StrCopy(g_list->name, g_textBuf);
     g_list->kind = KIND_LIST;
-    for (i = 0; i < MAX_ITEMS; i++)
+    for (i = 0; i < MAX_ITEMS; i++) {
         g_list->done[i] = 0;
+        g_list->note[i][0] = 0;
+    }
     if (!SaveList(&rec)) {
         FrmAlert(alertSaveFail);
         return;
@@ -805,6 +975,10 @@ static void NewTemplate(void)
 {
     UInt16 rec = NEW_REC;
 
+    if (DmNumRecords(g_db) >= MAX_RECS) {
+        FrmAlert(alertTooMany);
+        return;
+    }
     if (AskText("New template", "", false) == 0)
         return;
     MemSet(g_list, sizeof(ListData), 0);
@@ -867,7 +1041,7 @@ static Boolean MainHandler(EventType *ev)
             break;
         case btnNew:
             if (g_view == KIND_LIST)
-                StartFromTemplate();
+                StartList();
             else
                 NewTemplate();
             handled = true;
@@ -889,7 +1063,7 @@ static Boolean MainHandler(EventType *ev)
     case menuEvent:
         switch (ev->data.menu.itemID) {
         case mnuNewList:
-            StartFromTemplate();
+            StartList();
             handled = true;
             break;
         case mnuNewTemplate:
@@ -919,6 +1093,47 @@ static void CheckSetup(FormPtr frm, Int16 top, Boolean redraw)
               DrawCheckRow, redraw);
 }
 
+/* Opens the note of the selected item (Note button / menu). */
+static void NoteSelected(FormPtr frm, ListPtr lst)
+{
+    Int16 sel = LstGetSelection(lst);
+
+    if (sel < 0 || sel >= g_list->count) {
+        FrmAlert(alertNoSelection);
+        return;
+    }
+    EditNote(sel);
+    LstSetSelection(lst, sel);
+    LstDrawList(lst);
+}
+
+/*
+ * Taps on a row work like the built-in To Do list: the checkbox column
+ * checks the item off, the note glyph on the right opens its note, and
+ * anywhere else selects the row (for the Note button).
+ */
+static void CheckTap(FormPtr frm, ListPtr lst, Int16 sel)
+{
+    RectangleType r;
+    Coord         x;
+
+    FrmGetObjectBounds(frm, FrmGetObjectIndex(frm, lstCheck), &r);
+    x = g_tapX - r.topLeft.x;
+
+    if (x < CHECK_ZONE) {
+        g_list->done[sel] = g_list->done[sel] ? 0 : 1;
+        SaveCurrent();
+        LstSetSelection(lst, noListSelection);
+        LstDrawList(lst);
+        DrawProgress();
+    } else if (x >= r.extent.x - NOTE_ZONE && g_list->note[sel][0]) {
+        EditNote(sel);
+        LstSetSelection(lst, sel);
+        LstDrawList(lst);
+    }
+    /* otherwise the list has already highlighted the row */
+}
+
 static Boolean CheckHandler(EventType *ev)
 {
     FormPtr frm = FrmGetActiveForm();
@@ -936,18 +1151,18 @@ static Boolean CheckHandler(EventType *ev)
         CheckSetup(frm, 0, false);
         FrmDrawForm(frm);
         DrawProgress();
+        DrawCheckHint();
         handled = true;
         break;
 
+    case penDownEvent:
+        g_tapX = ev->screenX;           /* where in the row the tap was */
+        break;                          /* the list still handles it */
+
     case lstSelectEvent:
         sel = ev->data.lstSelect.selection;
-        if (sel >= 0 && sel < g_list->count) {
-            g_list->done[sel] = g_list->done[sel] ? 0 : 1;
-            SaveCurrent();
-        }
-        LstSetSelection(lst, noListSelection);
-        LstDrawList(lst);
-        DrawProgress();
+        if (sel >= 0 && sel < g_list->count)
+            CheckTap(frm, lst, sel);
         handled = true;
         break;
 
@@ -969,6 +1184,10 @@ static Boolean CheckHandler(EventType *ev)
             FrmGotoForm(frmEdit);
             handled = true;
             break;
+        case btnCkNote:
+            NoteSelected(frm, lst);
+            handled = true;
+            break;
         }
         break;
 
@@ -985,6 +1204,10 @@ static Boolean CheckHandler(EventType *ev)
         case mnuEditItems:
             g_return = frmChecklist;
             FrmGotoForm(frmEdit);
+            handled = true;
+            break;
+        case mnuItemNote:
+            NoteSelected(frm, lst);
             handled = true;
             break;
         case mnuAddItem:
@@ -1036,12 +1259,15 @@ static void EditSetup(FormPtr frm, Int16 top, Boolean redraw)
 
 static void SwapItems(UInt16 a, UInt16 b)
 {
-    Char  tmp[ITEM_LEN];
+    Char  tmp[NOTE_LEN];
     UInt8 d;
 
     StrCopy(tmp, g_list->text[a]);
     StrCopy(g_list->text[a], g_list->text[b]);
     StrCopy(g_list->text[b], tmp);
+    StrCopy(tmp, g_list->note[a]);
+    StrCopy(g_list->note[a], g_list->note[b]);
+    StrCopy(g_list->note[b], tmp);
     d = g_list->done[a];
     g_list->done[a] = g_list->done[b];
     g_list->done[b] = d;
@@ -1098,6 +1324,7 @@ static Boolean EditHandler(EventType *ev)
             } else {
                 for (i = sel; i < g_list->count - 1; i++) {
                     StrCopy(g_list->text[i], g_list->text[i + 1]);
+                    StrCopy(g_list->note[i], g_list->note[i + 1]);
                     g_list->done[i] = g_list->done[i + 1];
                 }
                 g_list->count--;

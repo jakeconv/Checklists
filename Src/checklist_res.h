@@ -7,6 +7,7 @@
 #define frmText          1300
 #define frmPick          1400
 #define frmAbout         1500
+#define frmNote          1600
 
 /* Main form */
 #define btnLists         1001
@@ -21,6 +22,7 @@
 #define btnCkDone        1103
 #define btnCkAdd         1104
 #define btnCkEdit        1105
+#define btnCkNote        1106
 
 /* Item editor form (templates and lists) */
 #define lstEdit          1201
@@ -43,6 +45,7 @@
 #define sclPick          1402
 #define btnPickStart     1403
 #define btnPickCancel    1404
+#define btnPickBlank     1405
 
 /* About dialog */
 #define btnAboutOK       1501
@@ -50,6 +53,12 @@
 #define lblAboutL1       1503
 #define lblAboutL2       1504
 #define lblAboutBy       1505
+
+/* Item note dialog */
+#define fldNote          1601
+#define btnNoteOK        1602
+#define btnNoteCancel    1603
+#define btnNoteClear     1604
 
 /* Menu bars */
 #define mnuBarMain       2000
@@ -67,10 +76,10 @@
 #define mnuDelete        2107
 #define mnuAbout         2108
 #define mnuCopy          2109
+#define mnuItemNote      2110
 
 /* Alerts */
 #define alertDelete      3000
-#define alertNoTemplates 3001
 #define alertListFull    3002
 #define alertNoBeam      3003
 #define alertBeamFail    3004

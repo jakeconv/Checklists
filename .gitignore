@@ -14,3 +14,6 @@ __pycache__/
 
 # Stray copy; the real one lives in Tools/
 Rsc/logo_big.png
+
+# Linux (prc-tools) build output
+build/
