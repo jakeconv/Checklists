@@ -1430,6 +1430,28 @@ static void AppEventLoop(void)
     } while (ev.eType != appStopEvent);
 }
 
+/*
+ * Marks the database for HotSync backup so lists and templates are saved
+ * to the desktop.  Done on every launch so databases created by 1.0 (which
+ * never set the bit) get it too.  These calls exist since Palm OS 1.0.
+ */
+static void SetBackupBit(DmOpenRef db)
+{
+    LocalID id;
+    UInt16  card, attr;
+
+    if (DmOpenDatabaseInfo(db, &id, NULL, NULL, &card, NULL) != errNone)
+        return;
+    if (DmDatabaseInfo(card, id, NULL, &attr, NULL, NULL, NULL, NULL,
+                       NULL, NULL, NULL, NULL, NULL) != errNone)
+        return;
+    if (attr & dmHdrAttrBackup)
+        return;
+    attr |= dmHdrAttrBackup;
+    DmSetDatabaseInfo(card, id, NULL, &attr, NULL, NULL, NULL, NULL,
+                      NULL, NULL, NULL, NULL, NULL);
+}
+
 static Err StartApplication(void)
 {
     Boolean created = false;
@@ -1449,6 +1471,7 @@ static Err StartApplication(void)
     if (!g_db)
         return DmGetLastErr();
 
+    SetBackupBit(g_db);
     if (created)
         AddStarterTemplate();
 

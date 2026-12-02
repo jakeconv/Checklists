@@ -51,7 +51,7 @@ New lists: `StartList()` shows `frmPick`; *Blank* starts an empty list. With no 
 
 Lists are custom-drawn (`LstSetDrawFunction`) with separate scroll bars, so there are no per-row string arrays. The ID-to-form mapping lives in `checklist_res.h`.
 
-Menu > **Copy...** (on the open template or list, in `frmEdit` and `frmChecklist`) duplicates the record under a new name (default "Copy of ...") via `CopyCurrent()` and opens the copy; a copied list has all items unchecked. Starting a list from a template is separate (`StartFromTemplate()`, the New button on the Lists tab).
+Menu > **Copy...** (on the open template or list, in `frmEdit` and `frmChecklist`) duplicates the record under a new name (default "Copy of ...") via `CopyCurrent()` and opens the copy; a copied list has all items unchecked. Starting a new list is separate (`StartList()`, the New button on the Lists tab).
 
 Limits: 100 items per list, 39 characters per item or name, 127 per note, 200 records. `ListData` holds every note in fixed arrays (about 17 KB of dynamic heap); `SaveList()` allocates only the record's real size.
 
@@ -75,6 +75,8 @@ Records without notes are byte-identical to 1.0, so they beam both ways with 1.0
 
 A sample "Trip packing (sample)" template is created the first time the database is created.
 
+`SetBackupBit()` sets `dmHdrAttrBackup` on the database at every launch (since 1.1; 1.0 never set it, so lists weren't backed up by HotSync).
+
 ### Beaming
 
 - Menu > Beam sends the open list or template with `ExgPut`/`ExgSend` (extension `.jcl`, target creator `JsCL`).
@@ -92,7 +94,7 @@ A sample "Trip packing (sample)" template is created the first time the database
 ## Status and things still worth checking
 
 - Confirmed by the owner: the app runs on a Palm TX (OS 5.4) and a Visor Deluxe (OS 3.0).
-- New in 1.1 and not yet tested on hardware: the prc-tools build, item notes (including the To Do-style tap zones on the Visor), auto-capitalization on OS 3.0 and OS 5 (Graffiti 2), blank lists, and the tighter four-button bar on `frmChecklist`.
+- New in 1.1 and not yet tested on hardware: the prc-tools build, item notes (including the To Do-style tap zones on the Visor), auto-capitalization on OS 3.0 and OS 5 (Graffiti 2), blank lists, the HotSync backup bit, and the tighter four-button bar on `frmChecklist`.
 - Not yet reported as tested: beam send/receive between devices (especially the "app not running" receive path), and the About-box layout with the Jakesoft logo and the new checkbox icons on the monochrome Visor.
 - If PilRC ever rejects the icon or logo lines, the README lists fallbacks (single `ICON` / `BITMAP` lines, dropping the 8-bit files).
 - When changing code, keep it Palm OS 3.0 safe: check the ROM version before using anything newer, and avoid color-only UI.

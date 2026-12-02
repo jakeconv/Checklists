@@ -14,7 +14,7 @@ Runs on Palm OS 3.0 and newer, including the monochrome Handspring Visor and col
 - **Menu > Beam:** sends the open template or list to another Palm.
 - Limits: 100 items per list, 39 characters per item or name, 127 characters per note, 200 lists and templates in total.
 
-A sample "Trip packing (sample)" template is created the first time the app runs.
+A sample "Trip packing (sample)" template is created the first time the app runs. Your lists and templates are backed up to the desktop at each HotSync (from version 1.1; run the app once after updating to turn this on for an existing database).
 
 ## Installing
 
